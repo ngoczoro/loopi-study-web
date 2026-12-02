@@ -1,11 +1,22 @@
 import api from "./api";
 import { getApiErrorMessage } from "../lib/apiErrorUtils.js";
+import { postWithProgress } from "../lib/generationRequest.js";
+
+/**
+ * POST a quiz/flashcard generation. With `onProgress`, the server streams progress events
+ * (see postWithProgress); without it, a plain request as before. Both resolve like api.post.
+ */
+const postGeneration = (path, body, onProgress) =>
+  onProgress ? postWithProgress(path, body, onProgress) : api.post(path, body);
 
 const AI_SUMMARY_FALLBACK =
   "AI summary could not be generated. Please try again later.";
 
 const AI_QUIZ_FALLBACK =
-  "Could not generate quiz with AI. Please try again later.";
+  "Could not generate a quiz from your notes. Please try again later.";
+
+const AI_FLASHCARD_FALLBACK =
+  "Could not create flashcards from this note. Please try again later.";
 
 const handleError = (error, fallback) => ({
   success: false,
@@ -88,16 +99,18 @@ export const generateDocumentQuiz = async (
     difficulty = defaultQuizOptions.difficulty,
     numberOfQuestions = defaultQuizOptions.numberOfQuestions,
     forceRegenerate = defaultQuizOptions.forceRegenerate,
+    onProgress,
   } = {},
 ) => {
   try {
-    const response = await api.post(
+    const response = await postGeneration(
       `/ai/documents/${documentId}/generate-quiz`,
       {
         difficulty,
         numberOfQuestions,
         forceRegenerate,
       },
+      onProgress,
     );
     return {
       success: true,
@@ -134,15 +147,15 @@ export const generateSubjectQuiz = async (
     difficulty = defaultQuizOptions.difficulty,
     numberOfQuestions = defaultQuizOptions.numberOfQuestions,
     forceRegenerate = defaultQuizOptions.forceRegenerate,
+    onProgress,
   } = {},
 ) => {
   try {
-    const response = await api.post(`/ai/subjects/${subjectId}/generate-quiz`, {
-      topic,
-      difficulty,
-      numberOfQuestions,
-      forceRegenerate,
-    });
+    const response = await postGeneration(
+      `/ai/subjects/${subjectId}/generate-quiz`,
+      { topic, difficulty, numberOfQuestions, forceRegenerate },
+      onProgress,
+    );
     return {
       success: true,
       data: response.data.data,
@@ -171,15 +184,20 @@ export const generatePracticeQuiz = async ({
   difficulty = defaultQuizOptions.difficulty,
   numberOfQuestions = defaultQuizOptions.numberOfQuestions,
   forceRegenerate = defaultQuizOptions.forceRegenerate,
+  onProgress,
 } = {}) => {
   try {
-    const response = await api.post("/ai/generate-quiz", {
-      topic,
-      subjectId: subjectId || undefined,
-      difficulty,
-      numberOfQuestions,
-      forceRegenerate,
-    });
+    const response = await postGeneration(
+      "/ai/generate-quiz",
+      {
+        topic,
+        subjectId: subjectId || undefined,
+        difficulty,
+        numberOfQuestions,
+        forceRegenerate,
+      },
+      onProgress,
+    );
     return {
       success: true,
       data: response.data.data,
@@ -199,6 +217,44 @@ export const generatePracticeQuiz = async ({
     }
 
     return handleError(error, AI_QUIZ_FALLBACK);
+  }
+};
+
+export const generateDocumentFlashcards = async (
+  documentId,
+  { numberOfCards = 5, onProgress } = {},
+) => {
+  try {
+    const response = await postGeneration(
+      `/ai/documents/${documentId}/generate-flashcards`,
+      { numberOfCards },
+      onProgress,
+    );
+    return {
+      success: true,
+      data: response.data.data,
+      message: response.data.message,
+    };
+  } catch (error) {
+    console.error("Error generating AI flashcards:", error);
+    const status = error.response?.status;
+
+    if (status === 500) {
+      return {
+        success: false,
+        status,
+        message: AI_FLASHCARD_FALLBACK,
+        error: error.response?.data,
+      };
+    }
+
+    return handleError(
+      error,
+      status === 400
+        ? error.response?.data?.message ||
+            "Could not create flashcards from this note."
+        : AI_FLASHCARD_FALLBACK,
+    );
   }
 };
 

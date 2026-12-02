@@ -19,11 +19,13 @@ import {
   Brain,
   Globe,
   Search,
+  Layers,
 } from "lucide-react";
 import { format, addDays, startOfDay } from "date-fns";
 import { motion, AnimatePresence } from "framer-motion";
-import { useNavigate, useLocation } from "react-router-dom";
+import { useNavigate, useLocation, Link } from "react-router-dom";
 import { useAppStore } from "@/lib/store";
+import { useSubjects, useSubjectMutations } from "@/hooks/useSubjects";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/button";
 import { Calendar as CalendarPicker } from "@/components/calendar";
@@ -40,6 +42,12 @@ import AILearningResourcesPanel from "@/components/ai/AILearningResourcesPanel";
 import AIDocumentSummary from "@/components/ai/AIDocumentSummary";
 import AIDocumentSearchPanel from "@/components/ai/AIDocumentSearchPanel";
 import AIQuizGenerator from "@/components/ai/AIQuizGenerator";
+import AiQuizPreview from "@/components/ai/AiQuizPreview";
+import { useGenerationCounter } from "@/hooks/useGenerationCounter";
+import AIFlashcardGenerator from "@/components/ai/AIFlashcardGenerator";
+import DeckFormModal from "@/components/flashcards/DeckFormModal";
+import { useFlashcards } from "@/hooks/useFlashcards";
+import { isDue } from "@/lib/flashcards/schedule";
 import AiPlanWizard from "@/components/ai-plan/AiPlanWizard";
 import { AI_PLAN_MODES } from "@/lib/study-plan/types";
 import {
@@ -91,21 +99,17 @@ const formatExamDate = (examDate) => {
 
 export default function Subjects() {
   const content = useAppStore((state) => state.content);
+  const { subjects, subjectsLoading, subjectsError, fetchSubjects } =
+    useSubjects();
+  const { addSubject, updateSubject, deleteSubject, fetchSubjectById } =
+    useSubjectMutations();
   const {
-    subjects,
     quizzes,
-    subjectsLoading,
-    subjectsError,
     contentLoading,
     contentUploading,
     contentError,
-    fetchSubjects,
-    fetchSubjectById,
     fetchContent,
     fetchContentBySubject,
-    addSubject,
-    updateSubject,
-    deleteSubject,
     createContentNote,
     createContentLink,
     uploadContentFile,
@@ -114,9 +118,11 @@ export default function Subjects() {
     addQuiz,
     fetchQuizzes,
     upsertQuiz,
+    deleteQuiz,
   } = useAppStore();
   const navigate = useNavigate();
   const location = useLocation();
+  const { decks, cards, createDeck } = useFlashcards();
   const consumedSubjectDeepLinkRef = useRef(null);
   const [selectedSubject, setSelectedSubject] = useState(null);
   const [showAdd, setShowAdd] = useState(false);
@@ -143,6 +149,8 @@ export default function Subjects() {
   const [replacementFile, setReplacementFile] = useState(null);
   const [viewDoc, setViewDoc] = useState(null);
   const [quizTargetDoc, setQuizTargetDoc] = useState(null);
+  const [aiFlashcardNote, setAiFlashcardNote] = useState(null);
+  const [creatingDeck, setCreatingDeck] = useState(false);
   const [editDoc, setEditDoc] = useState(null);
   const [editForm, setEditForm] = useState({
     title: "",
@@ -156,6 +164,8 @@ export default function Subjects() {
   const [aiDifficulty, setAiDifficulty] = useState("mixed");
   const [aiNumberOfQuestions, setAiNumberOfQuestions] = useState(5);
   const [aiLoading, setAiLoading] = useState(false);
+  // Counts generated questions up while the server works ("Generating question 3/5"…).
+  const counter = useGenerationCounter("questions");
   const [aiPreview, setAiPreview] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [editingSubjectId, setEditingSubjectId] = useState(null);
@@ -214,10 +224,9 @@ export default function Subjects() {
 
   useEffect(() => {
     if (!accessToken) return;
-    fetchSubjects();
     fetchContent();
     fetchQuizzes();
-  }, [accessToken, fetchSubjects, fetchContent, fetchQuizzes]);
+  }, [accessToken, fetchContent, fetchQuizzes]);
 
   useEffect(() => {
     if (subjectsError) {
@@ -257,6 +266,7 @@ export default function Subjects() {
 
   const closeSubjectDrawer = useCallback(() => {
     setSelectedSubject(null);
+    setCreatingDeck(false);
     consumedSubjectDeepLinkRef.current = null;
     if (location.state?.subjectId) {
       navigate(location.pathname, { replace: true, state: {} });
@@ -295,34 +305,50 @@ export default function Subjects() {
     }
 
     setAiLoading(true);
+    // The backend saves every generated quiz; drop the unsaved preview being replaced.
+    if (aiPreview) await deleteQuiz(aiPreview.id);
+    counter.start(aiNumberOfQuestions);
     const result = await generateSubjectQuiz(quizSubject.id, {
       topic: aiTopic.trim(),
       difficulty: aiDifficulty,
       numberOfQuestions: aiNumberOfQuestions,
       forceRegenerate,
+      onProgress: counter.update,
     });
-    setAiLoading(false);
-
     if (!result.success) {
-      toast.error(result.message || "Could not generate quiz with AI");
+      counter.reset();
+      setAiLoading(false);
+      toast.error(result.message || "Could not generate a quiz from your notes");
       return;
     }
+    // Let the count reach the number of questions before the preview shows them.
+    await counter.finish(result.data?.questions?.length);
+    counter.reset();
+    setAiLoading(false);
 
     const quiz = mapGeneratedQuizForStore(result.data, {
       subjectId: quizSubject.id,
     });
-    upsertQuiz(quiz);
     setAiPreview(quiz);
   };
 
-  const handleSaveQuiz = () => {
-    if (!aiPreview || !quizSubject) return;
+  // Closing without "Save Quiz" discards the generated preview.
+  const closeQuizModal = () => {
+    if (aiLoading) return;
+    if (aiPreview) void deleteQuiz(aiPreview.id);
+    setQuizSubject(null);
+    setAiPreview(null);
+  };
 
+  const handleSaveQuiz = (savedQuiz) => {
+    if (!savedQuiz || !quizSubject) return;
+
+    upsertQuiz(savedQuiz);
     toast.success("Quiz saved! 🎉");
     setQuizSubject(null);
     setAiPreview(null);
     setAiTopic("");
-    navigate("/quiz", { state: { activeQuizId: aiPreview.id } });
+    navigate("/quiz", { state: { activeQuizId: savedQuiz.id } });
   };
 
   const handleStartStudy = (s) => navigate(`/pomodoro?subjectId=${s.id}`);
@@ -608,6 +634,30 @@ export default function Subjects() {
   const subjectQuizzes = selectedSubject
     ? quizzes.filter((q) => q.subjectId === selectedSubject.id)
     : [];
+  const subjectDecks = selectedSubject
+    ? decks.filter(
+        (deck) => String(deck.subjectId) === String(selectedSubject.id),
+      )
+    : [];
+
+  const deckStats = (deckId) => {
+    const mine = cards.filter((card) => card.deckId === deckId);
+    return {
+      total: mine.length,
+      due: mine.filter((card) => isDue(card)).length,
+    };
+  };
+
+  const handleCreateSubjectDeck = ({ title, subjectId, kind }) => {
+    const deck = createDeck({
+      title,
+      subjectId: subjectId || selectedSubject?.id || null,
+      kind,
+    });
+    toast.success(`Created "${deck.title}"`);
+    setCreatingDeck(false);
+    navigate(`/flashcards/${deck.id}`);
+  };
   const isEditBusy =
     isSubmitting || (editDoc?.type === "file" && contentUploading);
 
@@ -760,11 +810,23 @@ export default function Subjects() {
       {/* Subject Detail Sheet */}
       <Sheet
         open={!!selectedSubject}
+        modal={!creatingDeck}
         onOpenChange={(open) => {
           if (!open) closeSubjectDrawer();
         }}
       >
-        <SheetContent className="overflow-auto">
+        <SheetContent
+          className="overflow-auto"
+          onInteractOutside={(event) => {
+            if (creatingDeck) event.preventDefault();
+          }}
+          onFocusOutside={(event) => {
+            if (creatingDeck) event.preventDefault();
+          }}
+          onEscapeKeyDown={(event) => {
+            if (creatingDeck) event.preventDefault();
+          }}
+        >
           {selectedSubject && (
             <>
               <SheetHeader>
@@ -830,11 +892,18 @@ export default function Subjects() {
                     <Sparkles className="h-3.5 w-3.5" strokeWidth={2} />{" "}
                     Generate Quiz
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setCreatingDeck(true)}
+                    className="inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-secondary text-secondary-foreground text-xs font-medium hover:bg-secondary/80"
+                  >
+                    <Layers className="h-3.5 w-3.5" strokeWidth={2} /> New deck
+                  </button>
                 </div>
 
                 <Accordion
                   type="multiple"
-                  defaultValue={["documents", "quizzes"]}
+                  defaultValue={["documents", "quizzes", "flashcards"]}
                   className="space-y-2"
                 >
                   {/* Documents Section */}
@@ -1059,6 +1128,89 @@ export default function Subjects() {
                     </AccordionContent>
                   </AccordionItem>
 
+                  <AccordionItem value="flashcards" className="border-none">
+                    <AccordionTrigger className="py-3 px-4 rounded-xl bg-secondary/30 hover:bg-secondary/50 hover:no-underline transition-colors data-[state=open]:rounded-b-none">
+                      <div className="flex items-center gap-2.5">
+                        <div className="h-7 w-7 rounded-lg bg-primary/10 flex items-center justify-center">
+                          <Layers
+                            className="h-3.5 w-3.5 text-primary"
+                            strokeWidth={1.5}
+                          />
+                        </div>
+                        <span className="text-sm font-semibold text-foreground">
+                          Flashcards
+                        </span>
+                        <span className="text-xs text-muted-foreground">
+                          ({subjectDecks.length})
+                        </span>
+                      </div>
+                    </AccordionTrigger>
+                    <AccordionContent className="pb-0">
+                      <div className="px-4 pb-4 pt-1 bg-secondary/30 rounded-b-xl">
+                        {subjectDecks.length === 0 ? (
+                          <div className="text-center py-5">
+                            <p className="text-sm text-muted-foreground mb-3">
+                              No flashcards for this subject yet.
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => setCreatingDeck(true)}
+                              className="inline-flex items-center gap-1.5 h-8 px-4 rounded-full bg-primary text-primary-foreground text-xs font-medium hover:scale-[1.02] transition-transform"
+                            >
+                              <Layers className="h-3.5 w-3.5" strokeWidth={2} />{" "}
+                              New deck
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="max-h-[320px] overflow-y-auto overflow-x-hidden rounded-xl">
+                            <div className="space-y-1.5 pr-2">
+                              {subjectDecks.map((deck) => {
+                                const stats = deckStats(deck.id);
+                                return (
+                                  <div
+                                    key={deck.id}
+                                    className="flex items-center gap-3 p-2.5 rounded-xl bg-background/60 hover:bg-secondary/30 transition-colors group/deck"
+                                  >
+                                    <div className="h-8 w-8 rounded-lg bg-primary/10 flex items-center justify-center shrink-0">
+                                      <Layers
+                                        className="h-4 w-4 text-primary"
+                                        strokeWidth={1.5}
+                                      />
+                                    </div>
+                                    <div className="flex-1 min-w-0">
+                                      <Link
+                                        to={`/flashcards/${deck.id}`}
+                                        className="block text-sm font-medium text-foreground truncate hover:text-primary"
+                                        title={deck.title}
+                                      >
+                                        {deck.title}
+                                      </Link>
+                                      <p className="text-[10px] text-muted-foreground">
+                                        {deck.kind === "vocabulary" ? "Vocabulary · " : ""}
+                                        {stats.total} card{stats.total === 1 ? "" : "s"}
+                                        {stats.due > 0
+                                          ? ` · ${stats.due} due`
+                                          : stats.total > 0
+                                            ? " · caught up"
+                                            : ""}
+                                      </p>
+                                    </div>
+                                    <Link
+                                      to={`/flashcards/${deck.id}/study`}
+                                      className="h-7 px-3 rounded-full bg-primary/10 text-primary text-[11px] font-medium opacity-0 group-hover/deck:opacity-100 transition-opacity hover:bg-primary/20 shrink-0 inline-flex items-center"
+                                    >
+                                      Study
+                                    </Link>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </AccordionContent>
+                  </AccordionItem>
+
                   <AccordionItem
                     value="document-search"
                     className="border-none"
@@ -1234,15 +1386,37 @@ export default function Subjects() {
                 className="mt-4"
               />
 
-              <div className="flex gap-2 mt-4 mb-2">
+              <div className="flex gap-2 mt-4 mb-2 flex-wrap">
                 <button
                   type="button"
                   onClick={() => setQuizTargetDoc(viewDoc)}
                   className="inline-flex items-center justify-center gap-1.5 flex-1 h-10 rounded-full bg-primary/10 text-primary text-sm font-medium hover:bg-primary/20 transition-colors"
                 >
                   <Brain className="h-4 w-4" />
-                  Generate Quiz with AI
+                  Generate quiz
                 </button>
+                {viewDoc.type !== "link" && (
+                  <button
+                    type="button"
+                    onClick={() => setAiFlashcardNote(viewDoc)}
+                    className="inline-flex items-center justify-center gap-1.5 basis-full h-10 rounded-full bg-primary/10 text-primary text-sm font-medium hover:bg-primary/20 transition-colors"
+                  >
+                    <Layers className="h-4 w-4" />
+                    Generate flashcards
+                  </button>
+                )}
+                {viewDoc.type !== "link" && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      navigate(`/assistant?documentId=${encodeURIComponent(viewDoc.id)}`)
+                    }
+                    className="inline-flex items-center justify-center gap-1.5 flex-1 h-10 rounded-full bg-primary/10 text-primary text-sm font-medium hover:bg-primary/20 transition-colors"
+                  >
+                    <Sparkles className="h-4 w-4" />
+                    Ask AI
+                  </button>
+                )}
               </div>
 
               <div className="flex gap-2 mt-4">
@@ -1281,6 +1455,28 @@ export default function Subjects() {
         subjectId={quizTargetDoc?.subjectId}
         onQuizCreated={handleQuizCreated}
       />
+
+      <AIFlashcardGenerator
+        key={aiFlashcardNote?.id ?? "ai-flashcards"}
+        open={Boolean(aiFlashcardNote)}
+        note={aiFlashcardNote}
+        onOpenChange={(open) => {
+          if (!open) setAiFlashcardNote(null);
+        }}
+        onCreated={() => {
+          setAiFlashcardNote(null);
+          setViewDoc(null);
+        }}
+      />
+
+      {creatingDeck && selectedSubject && (
+        <DeckFormModal
+          subjects={subjects}
+          defaultSubjectId={selectedSubject.id}
+          onClose={() => setCreatingDeck(false)}
+          onSubmit={handleCreateSubjectDeck}
+        />
+      )}
 
       {/* Edit Doc Modal */}
       <AnimatePresence>
@@ -1780,10 +1976,7 @@ export default function Subjects() {
           <div className="fixed inset-0 z-[70] flex items-center justify-center">
             <div
               className="absolute inset-0 bg-foreground/20 backdrop-blur-sm"
-              onClick={() => {
-                setQuizSubject(null);
-                setAiPreview(null);
-              }}
+              onClick={closeQuizModal}
             />
             <motion.div
               initial={{ scale: 0.95, opacity: 0 }}
@@ -1792,11 +1985,9 @@ export default function Subjects() {
               className="relative bg-card rounded-2xl p-6 shadow-soft-lg w-full max-w-lg z-10 max-h-[85vh] overflow-auto"
             >
               <button
-                onClick={() => {
-                  setQuizSubject(null);
-                  setAiPreview(null);
-                }}
-                className="absolute top-4 right-4 text-muted-foreground hover:text-foreground"
+                onClick={closeQuizModal}
+                disabled={aiLoading}
+                className="absolute top-4 right-4 text-muted-foreground hover:text-foreground disabled:opacity-50"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -1855,7 +2046,7 @@ export default function Subjects() {
                     {aiLoading ? (
                       <>
                         <Loader2 className="h-4 w-4 animate-spin" />{" "}
-                        Generating...
+                        {counter.label || "Generating..."}
                       </>
                     ) : (
                       <>
@@ -1865,49 +2056,14 @@ export default function Subjects() {
                   </button>
                 </div>
               ) : (
-                <div className="space-y-3">
-                  <h3 className="text-sm font-semibold text-foreground">
-                    {aiPreview.title}
-                  </h3>
-                  <p className="text-xs text-muted-foreground">
-                    {aiPreview.questions.length} questions generated
-                  </p>
-                  <div className="space-y-2 max-h-60 overflow-auto">
-                    {aiPreview.questions.map((q, i) => (
-                      <div key={i} className="bg-secondary/40 rounded-xl p-3">
-                        <p className="text-xs font-medium text-foreground mb-1">
-                          Q{i + 1}. {q.question}
-                        </p>
-                        <div className="space-y-0.5">
-                          {q.options.map((o, j) => (
-                            <p
-                              key={j}
-                              className={`text-xs ${j === q.correctIndex ? "text-primary font-medium" : "text-muted-foreground"}`}
-                            >
-                              {String.fromCharCode(65 + j)}) {o}{" "}
-                              {j === q.correctIndex && "✓"}
-                            </p>
-                          ))}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                  <div className="flex gap-2">
-                    <button
-                      onClick={() => handleGenerateQuiz(true)}
-                      disabled={aiLoading}
-                      className="flex-1 h-10 rounded-full bg-secondary text-secondary-foreground font-medium text-sm hover:bg-secondary/80 disabled:opacity-50"
-                    >
-                      Regenerate
-                    </button>
-                    <button
-                      onClick={handleSaveQuiz}
-                      className="flex-1 h-10 rounded-full bg-primary text-primary-foreground font-medium text-sm hover:scale-[1.01] transition-transform"
-                    >
-                      ✅ Save Quiz
-                    </button>
-                  </div>
-                </div>
+                <AiQuizPreview
+                  key={aiPreview.id}
+                  quiz={aiPreview}
+                  regenerating={aiLoading}
+                  regeneratingLabel={counter.label}
+                  onRegenerate={() => handleGenerateQuiz(true)}
+                  onSaved={handleSaveQuiz}
+                />
               )}
             </motion.div>
           </div>

@@ -5,6 +5,9 @@ import Login from "./pages/auth/Login";
 import Progress from "./pages/user/Progress";
 import Notes from "./pages/user/Notes";
 import Quiz from "./pages/user/Quiz";
+import Flashcards from "./pages/user/Flashcards";
+import FlashcardDeck from "./pages/user/FlashcardDeck";
+import FlashcardStudy from "./pages/user/FlashcardStudy";
 import Pomodoro from "./pages/user/Pomodoro";
 import Dashboard from "./pages/user/Dashboard";
 import Subjects from "./pages/user/Subjects";
@@ -12,6 +15,9 @@ import Planner from "./pages/user/Planner";
 import Settings from "./pages/user/Settings";
 import Notifications from "./pages/user/Notifications";
 import Goals from "./pages/user/Goals";
+import Groups from "./pages/user/Groups";
+import GroupDetail from "./pages/user/GroupDetail";
+import Assistant from "./pages/user/Assistant";
 import AdminLayout from "./components/AdminLayout";
 import AdminContent from "./pages/admin/AdminContent";
 import AdminContentPreview from "./pages/admin/AdminContentPreview";
@@ -78,7 +84,13 @@ function App() {
             <Route path="/notes" element={<Notes />} />
             <Route path="/planner" element={<Planner />} />
             <Route path="/quiz" element={<Quiz />} />
+            <Route path="/flashcards" element={<Flashcards />} />
+            <Route path="/flashcards/:deckId" element={<FlashcardDeck />} />
+            <Route path="/flashcards/:deckId/study" element={<FlashcardStudy />} />
             <Route path="/goals" element={<Goals />} />
+            <Route path="/groups" element={<Groups />} />
+            <Route path="/groups/:groupId" element={<GroupDetail />} />
+            <Route path="/assistant/:conversationId?" element={<Assistant />} />
             <Route path="/notifications" element={<Notifications />} />
             <Route path="/settings" element={<Settings />} />
             <Route path="*" element={<NotFound />} />
