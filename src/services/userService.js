@@ -17,9 +17,18 @@ export const getMe = async () => {
   }
 };
 
-export const updateMe = async (payload) => {
+/** `payload.avatarFile` (a File) uploads a new profile photo; `avatarUrl: ""` removes it. */
+export const updateMe = async ({ avatarFile, ...fields }) => {
   try {
-    const response = await api.patch("/users/me", payload);
+    let body = fields;
+    if (avatarFile) {
+      body = new FormData();
+      Object.entries(fields).forEach(([key, value]) => body.append(key, value ?? ""));
+      body.append("avatar", avatarFile);
+    }
+    const response = await api.patch("/users/me", body, avatarFile
+      ? { headers: { "Content-Type": "multipart/form-data" } }
+      : undefined);
     return {
       success: true,
       data: response.data.data,

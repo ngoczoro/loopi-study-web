@@ -3,8 +3,25 @@ import { ArrowDown, Loader2, MessageCircle } from "lucide-react";
 import { findLiveCallStartId } from "./callMessages";
 import { formatDayLabel, isSameDay } from "./chatFormat";
 import MessageItem from "./MessageItem";
+import MemberAvatar from "../MemberAvatar";
 
 const CLUSTER_GAP_MS = 5 * 60 * 1000;
+const SEEN_AVATARS_SHOWN = 5;
+
+/** Small avatars of the members whose read position is this message, like Messenger. */
+function SeenBy({ members }) {
+  const names = members.map((member) => member.fullName || member.email || "Member").join(", ");
+  const extra = members.length - SEEN_AVATARS_SHOWN;
+  return (
+    <div className="flex justify-end items-center gap-0.5 mt-0.5 mb-1" title={`Seen by ${names}`}>
+      <span className="sr-only">Seen by {names}</span>
+      {members.slice(0, SEEN_AVATARS_SHOWN).map((member) => (
+        <MemberAvatar key={member.userId} user={member} size="xs" className="ring-1 ring-background" />
+      ))}
+      {extra > 0 && <span className="text-[10px] text-muted-foreground ml-0.5">+{extra}</span>}
+    </div>
+  );
+}
 const NEAR_BOTTOM_PX = 120;
 const LOAD_OLDER_THRESHOLD_PX = 80;
 
@@ -29,6 +46,7 @@ export default function MessageList({
   onDiscard,
   groupId,
   callActive = false,
+  seenBy = new Map(),
 }) {
   const scrollRef = useRef(null);
   const liveCallStartId = findLiveCallStartId(messages, callActive);
@@ -167,6 +185,7 @@ export default function MessageList({
                   groupId={groupId}
                   liveCall={message.id === liveCallStartId}
                 />
+                {seenBy.has(message.id) && <SeenBy members={seenBy.get(message.id)} />}
               </Fragment>
             );
           })

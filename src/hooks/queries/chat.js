@@ -19,6 +19,7 @@ import {
   sendGroupMessage,
 } from "@/services/chatService";
 import { patchCachedGroup } from "./groups";
+import { withReadAt } from "@/lib/chatSeen";
 
 const PAGE_SIZE = 30;
 // Fallback while the socket is disconnected (or in mock mode).
@@ -65,15 +66,26 @@ export function useGroupMessages(groupId, options = {}) {
   useEffect(() => {
     if (!enabled) return undefined;
     const leave = joinGroupChat(groupId);
-    const unsubscribe = onSocketEvent("chat:message", (message) => {
+    // Read positions live in the members cache, which the chat's "seen" avatars read.
+    const moveReadAt = (userId, readAt) =>
+      queryClient.setQueryData(queryKeys.groups.members(groupId), (members) =>
+        withReadAt(members, userId, readAt),
+      );
+    const unsubscribeMessage = onSocketEvent("chat:message", (message) => {
       if (message?.groupId !== groupId) return;
+      // Sending a message means the sender has read up to it.
+      moveReadAt(message.sender?.userId, message.createdAt);
       // Before the first page loads, the initial fetch will include it anyway.
       if (!queryClient.getQueryData(queryKeys.chat.messages(groupId))) return;
       appendMessage(queryClient, message);
       patchCachedGroup(queryClient, groupId, { lastMessage: toLastMessage(message) });
     });
+    const unsubscribeRead = onSocketEvent("chat:read", (read) => {
+      if (read?.groupId === groupId) moveReadAt(read.userId, read.lastReadAt);
+    });
     return () => {
-      unsubscribe();
+      unsubscribeMessage();
+      unsubscribeRead();
       leave();
     };
   }, [enabled, groupId, queryClient]);
