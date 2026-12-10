@@ -1,6 +1,6 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { User, Lock, Bell, Calendar, BookOpen, Timer, Moon, Check } from "lucide-react";
-import loopyHappy from "@/assets/loopy-happy.png";
+import MemberAvatar from "@/components/groups/MemberAvatar";
 import { useAuthStore } from "@/lib/authStore";
 import {
   changePassword as changePasswordAPI,
@@ -51,6 +51,28 @@ export default function Settings() {
   const replaceBlockedSlotsMutation = useBlockedSlotsMutation();
 
   const [displayName, setDisplayName] = useState(user?.fullName || "");
+  // Profile photo: a picked file waits for Save; removing shows the name's initials.
+  const [avatarFile, setAvatarFile] = useState(null);
+  const [removeAvatar, setRemoveAvatar] = useState(false);
+  const avatarPreview = useMemo(() => (avatarFile ? URL.createObjectURL(avatarFile) : null), [avatarFile]);
+  useEffect(() => () => avatarPreview && URL.revokeObjectURL(avatarPreview), [avatarPreview]);
+  const shownAvatarUrl = avatarPreview ?? (removeAvatar ? null : user?.avatarUrl ?? null);
+
+  const pickAvatar = (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    if (!/^image\/(jpeg|png|webp)$/.test(file.type)) {
+      toast.error("Choose a JPG, PNG or WebP image.");
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      toast.error("The image must be 5 MB or smaller.");
+      return;
+    }
+    setAvatarFile(file);
+    setRemoveAvatar(false);
+  };
   const [email, setEmail] = useState(user?.email || "");
 
   const [oldPw, setOldPw] = useState("");
@@ -160,12 +182,17 @@ export default function Settings() {
       return;
     }
 
-    const result = await updateMe({ fullName: displayName.trim() });
+    const result = await updateMe({
+      fullName: displayName.trim(),
+      ...(avatarFile ? { avatarFile } : removeAvatar ? { avatarUrl: "" } : {}),
+    });
 
     if (result.success) {
       setUser(result.data);
       setDisplayName(result.data.fullName || "");
       setEmail(result.data.email || "");
+      setAvatarFile(null);
+      setRemoveAvatar(false);
       toast.success("Profile updated!");
     } else {
       toast.error(result.message);
@@ -341,18 +368,44 @@ export default function Settings() {
           <User className="h-4 w-4 text-primary" strokeWidth={1.5} /> Profile
         </h2>
         <div className="flex items-center gap-4 mb-4">
-          <img
-            src={loopyHappy}
-            alt="Avatar"
-            className="h-16 w-16 rounded-full ring-2 ring-secondary"
+          <MemberAvatar
+            user={{ fullName: displayName || user?.fullName, avatarUrl: shownAvatarUrl }}
+            size="lg"
+            className="ring-2 ring-secondary"
           />
-          <div>
+          <div className="min-w-0">
             <p className="font-medium text-foreground">
               {user?.fullName || displayName || "Study Beaver"}
             </p>
             <p className="text-sm text-muted-foreground">
               {user?.email || email}
             </p>
+            <div className="mt-2 flex flex-wrap gap-3 text-xs font-medium">
+              <label className="cursor-pointer text-primary hover:underline">
+                {shownAvatarUrl ? "Change photo" : "Upload photo"}
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  className="sr-only"
+                  onChange={pickAvatar}
+                />
+              </label>
+              {shownAvatarUrl && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAvatarFile(null);
+                    setRemoveAvatar(Boolean(user?.avatarUrl));
+                  }}
+                  className="text-muted-foreground hover:text-destructive"
+                >
+                  Remove photo
+                </button>
+              )}
+              {(avatarFile || removeAvatar) && (
+                <span className="text-muted-foreground">Click Save Profile to apply</span>
+              )}
+            </div>
           </div>
         </div>
         <div className="space-y-3">

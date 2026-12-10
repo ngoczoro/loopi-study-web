@@ -7,6 +7,8 @@ import {
   useMarkGroupRead,
   useSendGroupMessage,
 } from "@/hooks/queries/chat";
+import { useGroupMembers } from "@/hooks/queries/groups";
+import { seenByMessage } from "@/lib/chatSeen";
 import ImageLightbox from "./ImageLightbox";
 import MessageComposer from "./MessageComposer";
 import MessageList from "./MessageList";
@@ -39,14 +41,25 @@ export default function GroupChat({ group, callActive = false }) {
     return null;
   }, [messages, myUserId]);
   const markedIncomingIdRef = useRef(undefined);
+  // Others see "seen" from this, so only count messages while the tab is actually shown.
+  const [pageVisible, setPageVisible] = useState(() => document.visibilityState === "visible");
+  useEffect(() => {
+    const onChange = () => setPageVisible(document.visibilityState === "visible");
+    document.addEventListener("visibilitychange", onChange);
+    return () => document.removeEventListener("visibilitychange", onChange);
+  }, []);
 
   useEffect(() => {
+    if (!pageVisible) return;
     if (!lastIncomingId || markedIncomingIdRef.current === lastIncomingId) return;
     const isFirstCheck = markedIncomingIdRef.current === undefined;
     markedIncomingIdRef.current = lastIncomingId;
     if (isFirstCheck && unreadCount === 0) return;
     markGroupRead(group.id);
-  }, [group.id, lastIncomingId, unreadCount, markGroupRead]);
+  }, [group.id, lastIncomingId, unreadCount, markGroupRead, pageVisible]);
+
+  const { members } = useGroupMembers(group.id);
+  const seenBy = useMemo(() => seenByMessage(messages, members, myUserId), [messages, members, myUserId]);
 
   const deliver = async (outgoing) => {
     setOutbox((current) => [
@@ -117,6 +130,7 @@ export default function GroupChat({ group, callActive = false }) {
         onDiscard={discard}
         groupId={group.id}
         callActive={callActive}
+        seenBy={seenBy}
       />
 
       <MessageComposer

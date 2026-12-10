@@ -1,8 +1,10 @@
 import { cn } from "@/lib/utils";
 
 const SIZE_CLASSES = {
+  xs: "h-4 w-4 text-[8px]",
   sm: "h-7 w-7 text-[11px]",
   md: "h-9 w-9 text-xs",
+  lg: "h-16 w-16 text-lg",
 };
 
 function getInitials(fullName) {
